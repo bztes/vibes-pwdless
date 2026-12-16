@@ -1,0 +1,385 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { hashToken, normalizeEmail, safeNext, withNext } from '../lib/server/index.js';
+import { Throttle } from '../lib/server/core/throttle.js';
+import { createBrowser, errorOf, redirectOf, setup, signedIn, tokenOf } from './helpers.js';
+
+describe('safeNext', () => {
+	it('keeps paths of this app only', () => {
+		expect(safeNext('/settings?tab=1')).toBe('/settings?tab=1');
+		for (const bad of ['//evil.test', '/\\evil.test', 'https://evil.test', '', null, undefined])
+			expect(safeNext(bad)).toBe('/');
+	});
+	it('withNext leaves out the start page', () => {
+		expect(withNext('/login', '/')).toBe('/login');
+		expect(withNext('/login', '/a?b=1')).toBe('/login?to=%2Fa%3Fb%3D1');
+	});
+});
+
+describe('Throttle', () => {
+	it('blocks a key after 5 hits for the block time', () => {
+		const t = new Throttle(5, 15 * 60_000);
+		for (let i = 0; i < 5; i++) expect(t.attempt('a')).toBe(0);
+		expect(t.attempt('a')).toBe(15);
+		expect(t.attempt('b')).toBe(0);
+	});
+});
+
+describe('sessions', () => {
+	afterEach(() => vi.useRealTimers());
+
+	it('signs in, keeps the cookie httpOnly and stores only its hash', async () => {
+		const { auth, ann, browser } = await signedIn();
+
+		const cookie = browser.jar.get('session')!;
+		expect(cookie.options).toMatchObject({
+			httpOnly: true,
+			sameSite: 'lax',
+			path: '/',
+			secure: false
+		});
+		const event = browser.request();
+		expect(await auth.authenticate(event)).toEqual(ann);
+		expect(event.locals).toMatchObject({ user: ann, session: { id: hashToken(cookie.value) } });
+	});
+
+	it('sets secure cookies for https origins', async () => {
+		const { browser } = await signedIn({ origin: 'https://app.test' }, 'https://app.test');
+		expect(browser.jar.get('session')!.options.secure).toBe(true);
+	});
+
+	it('extends sessions past half their life, and ends expired ones', async () => {
+		vi.useFakeTimers();
+		const { auth, ann, browser } = await signedIn();
+		const first = browser.jar.get('session')!.options.expires as Date;
+
+		vi.advanceTimersByTime(20 * 864e5);
+		expect(await auth.authenticate(browser.request())).toEqual(ann);
+		const renewed = browser.jar.get('session')!.options.expires as Date;
+		expect(renewed.getTime()).toBeGreaterThan(first.getTime());
+
+		vi.advanceTimersByTime(31 * 864e5);
+		expect(await auth.authenticate(browser.request())).toBeNull();
+	});
+
+	it('drops sessions of deleted users', async () => {
+		const { auth, users, ann, browser } = await signedIn();
+		users.delete(ann.id);
+		expect(await auth.authenticate(browser.request())).toBeNull();
+	});
+
+	it('logs out this browser only, endSessions the others', async () => {
+		const { auth, addUser, within } = setup();
+		const ann = addUser('ann@example.com');
+		const [a, b, c] = [createBrowser(), createBrowser(), createBrowser()];
+		for (const x of [a, b, c]) await within(x.request(), () => auth.startLogin(ann));
+
+		await within(a.request(), () => auth.logout());
+		expect(a.jar.has('session')).toBe(false);
+		expect(await auth.authenticate(b.request())).toEqual(ann);
+
+		await within(b.request(), () => auth.endSessions(ann.id, auth.currentSessionId()!));
+		expect(await auth.authenticate(b.request())).toEqual(ann);
+		expect(await auth.authenticate(c.request())).toBeNull();
+	});
+
+	it('counts as recently verified for 10 minutes after sign-in or markVerified', async () => {
+		vi.useFakeTimers();
+		const { auth, within, browser } = await signedIn();
+		expect(await within(browser.request(), () => auth.isRecentlyVerified())).toBe(true);
+
+		vi.advanceTimersByTime(11 * 60_000);
+		expect(await within(browser.request(), () => auth.isRecentlyVerified())).toBe(false);
+		expect(
+			await errorOf(() => within(browser.request(), () => auth.requireRecentlyVerified()))
+		).toEqual({ status: 403, message: 'confirm-required' });
+
+		await within(browser.request(), () => auth.markVerified());
+		expect(await within(browser.request(), () => auth.isRecentlyVerified())).toBe(true);
+	});
+
+	it('requireUser redirects back here, requireUserOr401 answers 401', async () => {
+		const { auth, within } = setup();
+		const browser = createBrowser();
+		expect(
+			await redirectOf(() => within(browser.request('/inbox?x=1'), () => auth.requireUser()))
+		).toBe('/login?to=%2Finbox%3Fx%3D1');
+		expect(await errorOf(() => within(browser.request(), () => auth.requireUserOr401()))).toEqual({
+			status: 401,
+			message: 'Not logged in'
+		});
+	});
+});
+
+describe('sign-in links', () => {
+	it('work once and go to the requested page', async () => {
+		const { auth, addUser, within, nextMail } = setup();
+		const ann = addUser('ann@example.com');
+		const browser = createBrowser();
+		await within(browser.request(), async () => {
+			expect(await auth.sendLoginLink('ann@example.com', '/settings')).toEqual({
+				wait: 0,
+				channel: 'email'
+			});
+		});
+		const mail = await nextMail();
+		expect(mail.to).toBe('ann@example.com');
+		expect(mail.text).toContain('http://app.test/login/link?token=');
+		const token = tokenOf(mail.text);
+
+		await within(browser.request(), async () => {
+			expect(await auth.redeemLoginLink(token)).toEqual({ user: ann, next: '/settings' });
+			expect(await auth.redeemLoginLink(token)).toBeNull();
+			expect(await auth.redeemLoginLink('made-up')).toBeNull();
+		});
+	});
+
+	it('answer the same for unknown addresses, without sending anything', async () => {
+		const { auth, within, outbox, sender } = setup();
+		await within(createBrowser().request(), async () => {
+			expect(await auth.sendLoginLink('nobody@example.com')).toEqual({ wait: 0, channel: 'email' });
+			sender.channel = 'log';
+			expect(await auth.sendLoginLink('nobody2@example.com')).toEqual({ wait: 0, channel: 'log' });
+		});
+		await new Promise((r) => setTimeout(r, 5));
+		expect(outbox).toEqual([]);
+	});
+
+	it('with open sign-up, create the login when the link is used', async () => {
+		const { auth, users, within, nextMail } = setup({ signup: true });
+		await within(createBrowser().request(), async () => {
+			expect(await auth.sendLoginLink('new@example.com', '/settings')).toEqual({
+				wait: 0,
+				channel: 'email'
+			});
+		});
+		// nothing is created for an address until someone reads its mail
+		expect(users.size).toBe(0);
+		const mail = await nextMail();
+		expect(mail.to).toBe('new@example.com');
+		const token = tokenOf(mail.text);
+
+		await within(createBrowser().request(), async () => {
+			const found = await auth.redeemLoginLink(token);
+			const [user] = [...users.values()];
+			expect(user.email).toBe('new@example.com');
+			expect(found).toEqual({ user, next: '/settings' });
+			expect(await auth.redeemLoginLink(token)).toBeNull();
+		});
+	});
+
+	it('with open sign-up, sign in when two sign-up links were sent to one address', async () => {
+		const { auth, users, within, nextMail } = setup({ signup: true });
+		const browser = createBrowser();
+		await within(browser.request(), () => auth.sendLoginLink('new@example.com'));
+		await within(browser.request(), () => auth.sendLoginLink('new@example.com'));
+		const [first, second] = [tokenOf((await nextMail()).text), tokenOf((await nextMail()).text)];
+		const a = await within(browser.request(), () => auth.redeemLoginLink(first));
+		const b = await within(browser.request(), () => auth.redeemLoginLink(second));
+		expect(users.size).toBe(1);
+		expect(b?.user.id).toBe(a?.user.id);
+	});
+
+	it('expire after 15 minutes', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			const { auth, addUser, within, nextMail } = setup();
+			addUser('ann@example.com');
+			await within(createBrowser().request(), () => auth.sendLoginLink('ann@example.com'));
+			const token = tokenOf((await nextMail()).text);
+			vi.setSystemTime(Date.now() + 16 * 60_000);
+			expect(await within(createBrowser().request(), () => auth.redeemLoginLink(token))).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('stop working when users.byId no longer returns the user (e.g. disabled)', async () => {
+		const { auth, users, addUser, within, nextMail } = setup();
+		const ann = addUser('ann@example.com');
+		await within(createBrowser().request(), () => auth.sendLoginLink('ann@example.com'));
+		const token = tokenOf((await nextMail()).text);
+		users.delete(ann.id);
+		expect(await within(createBrowser().request(), () => auth.redeemLoginLink(token))).toBeNull();
+	});
+
+	it('are throttled per address', async () => {
+		const { auth, within } = setup();
+		await within(createBrowser().request(), async () => {
+			for (let i = 0; i < 5; i++) await auth.sendLoginLink('x@example.com');
+			expect(await auth.sendLoginLink('x@example.com')).toEqual({ wait: 15, channel: null });
+		});
+	});
+
+	it('signOutEverywhere revokes links and other sessions', async () => {
+		const { auth, addUser, within, nextMail } = setup();
+		const ann = addUser('ann@example.com');
+		const [a, b] = [createBrowser(), createBrowser()];
+		await within(a.request(), () => auth.startLogin(ann));
+		await within(b.request(), () => auth.startLogin(ann));
+		await within(a.request(), () => auth.sendLoginLink('ann@example.com'));
+		const token = tokenOf((await nextMail()).text);
+
+		await within(a.request(), () => auth.signOutEverywhere(ann.id, auth.currentSessionId()!));
+		expect(await auth.authenticate(a.request())).toEqual(ann);
+		expect(await auth.authenticate(b.request())).toBeNull();
+		expect(await within(a.request(), () => auth.redeemLoginLink(token))).toBeNull();
+	});
+});
+
+describe('confirm codes', () => {
+	async function codes() {
+		const t = await signedIn();
+		const { ann, browser } = t;
+		const send = () => t.within(browser.request(), () => t.auth.sendConfirmCode(ann));
+		const check = (code: string) =>
+			t.within(browser.request(), () => t.auth.checkConfirmCode(code));
+		const code = async () => (await t.nextMail()).text.match(/\b\d{6}\b/)![0];
+		return { ...t, send, check, code };
+	}
+
+	it('works once', async () => {
+		const { send, check, code, outbox } = await codes();
+		expect(await send()).toEqual({ wait: 0, channel: 'email' });
+		expect(outbox[0].log).toMatch(/Confirmation code for ann@example.com/);
+		const c = await code();
+		expect(await check(` ${c.slice(0, 3)} ${c.slice(3)} `)).toBe(true);
+		expect(await check(c)).toBe(false);
+	});
+
+	it('is gone after 5 wrong tries', async () => {
+		const { send, check, code } = await codes();
+		await send();
+		const c = await code();
+		const wrong = c === '000000' ? '111111' : '000000';
+		for (let i = 0; i < 5; i++) expect(await check(wrong)).toBe(false);
+		expect(await check(c)).toBe(false);
+	});
+
+	it('belongs to the session it was sent for', async () => {
+		const { auth, ann, send, code, within } = await codes();
+		await send();
+		const c = await code();
+		const other = createBrowser();
+		await within(other.request(), () => auth.startLogin(ann));
+		expect(await within(other.request(), () => auth.checkConfirmCode(c))).toBe(false);
+	});
+
+	it('is throttled per user', async () => {
+		const { send } = await codes();
+		for (let i = 0; i < 5; i++) await send();
+		expect(await send()).toEqual({ wait: 15, channel: null });
+	});
+});
+
+describe('sign-in ids', () => {
+	it('are trimmed by default, and normalizeEmail checks email addresses', () => {
+		const { auth } = setup();
+		expect(auth.normalizeSignInId('  +49 170 1234  ')).toBe('+49 170 1234');
+		expect(auth.normalizeSignInId('   ')).toBeNull();
+		expect(normalizeEmail(' Ann@Example.COM ')).toBe('ann@example.com');
+		expect(normalizeEmail('not an email')).toBeNull();
+	});
+});
+
+describe('passkey challenges', () => {
+	const fakeResponse = (id: string) =>
+		({ id, rawId: id, type: 'public-key', response: {}, clientExtensionResults: {} }) as never;
+
+	it('fail without a challenge, and tell unknown passkeys apart', async () => {
+		const { auth, within } = setup();
+		const browser = createBrowser();
+		expect(
+			await within(browser.request(), () => auth.passkeys.finishAuthentication(fakeResponse('x')))
+		).toBeNull();
+
+		const options = await within(browser.request(), () => auth.passkeys.authenticationOptions());
+		expect(options.rpId).toBe('app.test');
+		expect(options.userVerification).toBe('required');
+		expect(browser.jar.get('passkey_challenge')!.options).toMatchObject({
+			httpOnly: true,
+			sameSite: 'strict'
+		});
+		expect(
+			await within(browser.request(), () => auth.passkeys.finishAuthentication(fakeResponse('x')))
+		).toBe('unknown');
+		// used up
+		expect(
+			await within(browser.request(), () => auth.passkeys.finishAuthentication(fakeResponse('x')))
+		).toBeNull();
+	});
+
+	it("a user's challenge doesn't work for signing in", async () => {
+		const { auth, addUser, within } = setup();
+		const ann = addUser('ann@example.com');
+		const browser = createBrowser();
+		await within(browser.request(), () => auth.passkeys.authenticationOptions(ann.id));
+		expect(
+			await within(browser.request(), () => auth.passkeys.finishAuthentication(fakeResponse('x')))
+		).toBeNull();
+	});
+
+	it('registration options require a resident key and user verification', async () => {
+		const { auth, addUser, within } = setup();
+		const ann = addUser('ann@example.com', 'Ann');
+		const options = await within(createBrowser().request(), () =>
+			auth.passkeys.registrationOptions(ann)
+		);
+		expect(options.rp).toEqual({ name: 'Testapp', id: 'app.test' });
+		expect(options.user.name).toBe('ann@example.com');
+		expect(options.authenticatorSelection).toMatchObject({
+			residentKey: 'required',
+			userVerification: 'required'
+		});
+	});
+});
+
+describe('handle', () => {
+	const run = async (
+		t: ReturnType<typeof setup>,
+		event: ReturnType<ReturnType<typeof createBrowser>['request']>,
+		options?: Parameters<ReturnType<typeof setup>['auth']['handle']>[0]
+	) => {
+		const resolve = vi.fn(async () => new Response('ok'));
+		try {
+			await t.auth.handle(options)({ event, resolve });
+			return 'resolved';
+		} catch (e) {
+			// anything but a redirect fails the test
+			const { location } = e as { location?: string };
+			if (location) return location;
+			throw e;
+		}
+	};
+
+	it('sends signed-out visitors to the sign-in page, and back afterwards', async () => {
+		const t = setup();
+		const browser = createBrowser();
+		expect(await run(t, browser.request('/inbox?x=1'))).toBe('/login?to=%2Finbox%3Fx%3D1');
+		expect(await run(t, browser.request('/'))).toBe('/login');
+		expect(await run(t, browser.request('/login'))).toBe('resolved');
+		expect(await run(t, browser.request('/login/link?token=x'))).toBe('resolved');
+		expect(await run(t, browser.request('/api/x', { accept: 'application/json' }))).toBe(
+			'resolved'
+		);
+		expect(await run(t, browser.request('/x', { isRemoteRequest: true }))).toBe('resolved');
+		expect(await run(t, browser.request('/x'), { guard: false })).toBe('resolved');
+	});
+
+	it('sends signed-in users away from guest-only pages', async () => {
+		const t = await signedIn();
+		const { browser } = t;
+		expect(await run(t, browser.request('/login'))).toBe('/');
+		expect(await run(t, browser.request('/inbox'))).toBe('resolved');
+	});
+
+	it('goes to the setup page while it is needed', async () => {
+		const t = setup();
+		let needed = true;
+		const options = { setup: { path: '/setup', needed: () => needed } };
+		const browser = createBrowser();
+		expect(await run(t, browser.request('/login'), options)).toBe('/setup');
+		expect(await run(t, browser.request('/setup'), options)).toBe('resolved');
+		needed = false;
+		expect(await run(t, browser.request('/setup'), options)).toBe('/login');
+	});
+});

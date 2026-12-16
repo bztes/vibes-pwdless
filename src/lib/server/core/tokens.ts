@@ -1,0 +1,22 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+
+/** sha256 (hex) of a secret: only this is stored, so a leaked database leaks no sessions or links. */
+export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
+
+/** 32 random bytes, base64url: session cookies, sign-in links, challenge keys. */
+export const newToken = () => randomBytes(32).toString('base64url');
+
+/** Constant-time comparison of two hex hashes. */
+export function sameHash(a: string, b: string) {
+	const x = Buffer.from(a);
+	const y = Buffer.from(b);
+	return x.length === y.length && timingSafeEqual(x, y);
+}
+
+/** Only paths of this app, so `?to=` can't send anyone elsewhere. */
+export const safeNext = (to: string | null | undefined) =>
+	to && to.startsWith('/') && !to.startsWith('//') && !to.startsWith('/\\') ? to : '/';
+
+/** `path`, carrying `next` along as `?to=` unless that is just the start page. */
+export const withNext = (path: string, next: string) =>
+	next === '/' ? path : `${path}?to=${encodeURIComponent(next)}`;
