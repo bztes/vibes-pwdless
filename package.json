@@ -1,6 +1,6 @@
 {
 	"name": "@bztes/vibes-pwdless",
-	"version": "0.0.0",
+	"version": "0.1.0",
 	"description": "Passwordless login for SvelteKit apps: passkeys, sign-in links and \"confirm it's you\"",
 	"keywords": [
 		"svelte",
