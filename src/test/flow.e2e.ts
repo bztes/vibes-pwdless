@@ -162,6 +162,22 @@ describe('sign-in flow', () => {
 		expect(new URL(page.url()).searchParams.get('to')).toBe('/?x=1');
 	});
 
+	it('guards pages from clients that do not ask for html', async () => {
+		const requests: RequestInit[] = [
+			{ headers: { accept: '*/*' } },
+			{
+				method: 'POST',
+				headers: { accept: 'text/html', origin: ORIGIN },
+				body: new URLSearchParams({ a: '1' })
+			}
+		];
+		for (const init of requests) {
+			const res = await fetch(`${ORIGIN}/`, { ...init, redirect: 'manual' });
+			expect(res.status).toBe(303);
+			expect(res.headers.get('location')).toBe('/login');
+		}
+	});
+
 	it('signs up and signs in with an emailed link', async () => {
 		// an address without a login: it gets one when the link is used
 		await openLogin();
@@ -238,6 +254,13 @@ describe('sign-in flow', () => {
 		await expect.poll(() => page.getByText("Confirm it's you above").count()).toBe(0);
 
 		await page.getByRole('button', { name: 'Save' }).click();
+		// nothing changes until the new address is proven
+		const newEmailCode = page.getByLabel('Code sent to the new address');
+		await newEmailCode.waitFor();
+		await page.getByText('Hello ann@example.com').waitFor();
+		const newCode = (await lastMail()).match(/\b\d{6}\b/)![0];
+		await newEmailCode.fill(newCode);
+		await page.getByRole('button', { name: 'Confirm new email' }).click();
 		await page.getByText('Saved. You were signed out everywhere else.').waitFor();
 		expect(await lastMail()).toContain('changed to ann@new.example');
 	});

@@ -77,7 +77,7 @@ export const auth = createAuth({
 		// where sign-in links go, for the page to say where to look: your own name ('email', 'sms',
 		// …), or 'log' to print secrets to the server log (no mail server)
 		channel: () => (mailServer() ? 'email' : 'log'),
-		// `to` is the user, or the sign-in id for a sign-up link
+		// `to` is the user, or a sign-in id (sign-up links, codes to a new sign-in id)
 		send: (to, { subject, text, log }) =>
 			mailSecret(typeof to === 'string' ? to : to.email, subject, text, log)
 	}
@@ -113,8 +113,9 @@ declare global {
 ```
 
 The hook sends signed-out visitors to the sign-in page (and back afterwards, with `?to=`), and
-signed-in ones away from it. It only guards page loads: remote functions and API routes check
-the login themselves with `auth.requireUser()` or `auth.requireUserOr401()`.
+signed-in ones away from it. It guards pages and their form actions. Remote functions and API
+routes (a `+server` without a `+page` next to it) check the login themselves with
+`auth.requireUser()` or `auth.requireUserOr401()`.
 
 ### 4. Remote functions
 
@@ -204,11 +205,23 @@ than signing in right away, because mail scanners open links too.
 The lib doesn't know where you keep it (or whether there are several, like email and phone), so
 the form is your own. Treat it like adding a passkey: needs a recent sign-in or confirmation, so a
 stolen session can't redirect the sign-in links, then signs out everywhere else and tells the old
-address. The demo's [`changeEmail`](src/demo/auth.remote.ts) does it like this:
+address.
+
+**Always prove the new address first**, with a code sent there. Otherwise someone could put another
+person's address on their own login, and that person would later sign in to it. The demo's
+[`changeEmail` and `confirmNewEmail`](src/demo/auth.remote.ts) do it like this:
 
 ```ts
 const me = auth.requireUser();
 if (!auth.isRecentlyVerified()) return { confirm: true }; // show ConfirmIdentity, then retry
+const { wait, channel } = await auth.sendSignInIdCode(newEmail);
+if (!channel) invalid(auth.messages.tooManyCodes(wait));
+
+// step 2, a second form with the code
+const me = auth.requireUser();
+const email = await auth.checkSignInIdCode(code); // the address the code went to, or null
+if (!email) invalid(auth.messages.wrongCode);
+if (await emailTaken(email)) invalid('Another login has this email');
 await setEmail(me.id, email);
 await auth.signOutEverywhere(me.id, auth.currentSessionId() ?? undefined);
 await tellOldAddress(me.email, email);
@@ -271,7 +284,7 @@ createAuth({
 | Sessions | `startLogin`, `logout`, `currentUser`, `currentSessionId`, `endSessions`, `signOutEverywhere`                                                                          |
 | Guards   | `requireUser`, `requireUserOr401`, `isRecentlyVerified`, `requireRecentlyVerified`, `markVerified`                                                                     |
 | Links    | `sendLoginLink(signInId, next)`, `redeemLoginLink(token)`, `revokeLoginLinks(userId)`                                                                                  |
-| Codes    | `sendConfirmCode(user)`, `checkConfirmCode(code)`                                                                                                                      |
+| Codes    | `sendConfirmCode(user)`, `checkConfirmCode(code)`, `sendSignInIdCode(signInId)`, `checkSignInIdCode(code)` → the proven sign-in id or null                             |
 | Sign-in  | `normalizeSignInId(input)` → the cleaned sign-in id or null (`users.normalize`)                                                                                        |
 | Passkeys | `passkeys.list`, `rename`, `remove`, `removeAll`, `counts`, `registrationOptions`, `finishRegistration`, `authenticationOptions`, `finishAuthentication`, `signalInfo` |
 

@@ -3,6 +3,18 @@ import { hashToken, normalizeEmail, safeNext, withNext } from '../lib/server/ind
 import { Throttle } from '../lib/server/core/throttle.js';
 import { createBrowser, errorOf, redirectOf, setup, signedIn, tokenOf } from './helpers.js';
 
+vi.mock('$app/manifest', () => ({
+	routes: [
+		...['/', '/x', '/inbox', '/login', '/login/link', '/setup'].map((id) => ({
+			id,
+			page: true,
+			endpoint: false
+		})),
+		{ id: '/both', page: true, endpoint: true },
+		{ id: '/api/x', page: false, endpoint: true }
+	]
+}));
+
 describe('safeNext', () => {
 	it('keeps paths of this app only', () => {
 		expect(safeNext('/settings?tab=1')).toBe('/settings?tab=1');
@@ -276,6 +288,47 @@ describe('confirm codes', () => {
 		expect(await check(c)).toBe(false);
 	});
 
+	it('allows no more tries when they come all at once', async () => {
+		const { auth, browser, within, send, code } = await codes();
+		await send();
+		const c = await code();
+		const wrong = c === '000000' ? '111111' : '000000';
+		const results = await within(browser.request(), () =>
+			Promise.all([...Array<string>(5).fill(wrong), c].map((x) => auth.checkConfirmCode(x)))
+		);
+		expect(results).toEqual(Array(6).fill(false));
+	});
+
+	it('proves a new sign-in id with a code sent there', async () => {
+		const { auth, browser, within, nextMail, check, code } = await codes();
+		const inSession = <T>(fn: () => Promise<T>) => within(browser.request(), fn);
+		const sendTo = (id: string) => inSession(() => auth.sendSignInIdCode(id));
+		const checkNew = (x: string) => inSession(() => auth.checkSignInIdCode(x));
+
+		expect(await sendTo('new@example.com')).toEqual({ wait: 0, channel: 'email' });
+		const mail = await nextMail();
+		expect(mail.to).toBe('new@example.com');
+		const c = mail.text.match(/\b\d{6}\b/)![0];
+		// it doesn't confirm it's you
+		expect(await check(c)).toBe(false);
+		// only in the session that asked
+		expect(await within(createBrowser().request(), () => auth.checkSignInIdCode(c))).toBeNull();
+		expect(await checkNew(c)).toBe('new@example.com');
+		expect(await checkNew(c)).toBeNull();
+
+		// 5 wrong tries, all at once
+		await sendTo('new@example.com');
+		const c2 = await code();
+		const wrong = c2 === '000000' ? '111111' : '000000';
+		await inSession(() =>
+			Promise.all(Array.from({ length: 5 }, () => auth.checkSignInIdCode(wrong)))
+		);
+		expect(await checkNew(c2)).toBeNull();
+
+		for (let i = 0; i < 3; i++) await sendTo('new@example.com');
+		expect(await sendTo('other@example.com')).toEqual({ wait: 15, channel: null });
+	});
+
 	it('belongs to the session it was sent for', async () => {
 		const { auth, ann, send, code, within } = await codes();
 		await send();
@@ -384,6 +437,39 @@ describe('handle', () => {
 		);
 		expect(await run(t, browser.request('/x', { isRemoteRequest: true }))).toBe('resolved');
 		expect(await run(t, browser.request('/x'), { guard: false })).toBe('resolved');
+	});
+
+	it('guards pages whatever the client says it accepts', async () => {
+		const t = setup();
+		const { request } = createBrowser();
+		for (const accept of ['*/*', 'application/json', ''])
+			for (const path of ['/inbox', '/both'])
+				expect(await run(t, request(path, { accept }))).toBe(`/login?to=%2F${path.slice(1)}`);
+		expect(await run(t, request('/inbox', { method: 'HEAD', accept: '*/*' }))).toMatch('/login');
+		expect(await run(t, request('/inbox', { isDataRequest: true, accept: '*/*' }))).toMatch(
+			'/login'
+		);
+	});
+
+	it('guards form actions like their page', async () => {
+		const t = setup();
+		const { request } = createBrowser();
+		const post = { method: 'POST', accept: '*/*' };
+		expect(await run(t, request('/inbox?/delete', post))).toBe('/login?to=%2Finbox');
+		expect(await run(t, request('/login', post))).toBe('resolved');
+		expect(await run(t, request('/login/link', post))).toBe('resolved');
+	});
+
+	it('leaves API routes alone, and only sends people away from missing pages', async () => {
+		const t = setup();
+		const { request } = createBrowser();
+		for (const method of ['GET', 'POST', 'DELETE'])
+			expect(await run(t, request('/api/x', { method }))).toBe('resolved');
+		// a route the list doesn't know counts as a page
+		expect(await run(t, request('/unlisted', { accept: '*/*' }))).toBe('/login?to=%2Funlisted');
+		const missing = { route: { id: null } } as const;
+		expect(await run(t, request('/nope', missing))).toBe('/login?to=%2Fnope');
+		expect(await run(t, request('/nope.png', { ...missing, accept: 'image/*' }))).toBe('resolved');
 	});
 
 	it('sends signed-in users away from guest-only pages', async () => {

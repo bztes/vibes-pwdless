@@ -6,6 +6,7 @@
 	import { ConfirmIdentity, PasskeyManager } from '#lib/client/index.js';
 	import {
 		changeEmail,
+		confirmNewEmail,
 		confirmWithCode,
 		deletePasskey,
 		finishPasskeyConfirm,
@@ -151,8 +152,27 @@
 		{#each f.email.issues() ?? [] as issue (issue.message)}
 			<p class="error">{issue.message}</p>
 		{/each}
-		{#if changeEmail.result?.changed}<p>Saved. You were signed out everywhere else.</p>{/if}
 		{#if emailConfirm}<p>Confirm it's you above, then save again.</p>{/if}
 		<button type="submit" disabled={!!changeEmail.pending}>Save</button>
 	</form>
+	{#if confirmNewEmail.result?.changed}
+		<p>Saved. You were signed out everywhere else.</p>
+	{:else if changeEmail.result?.sent}
+		<form {...confirmNewEmail}>
+			<label>
+				Code sent to the new address
+				<input
+					{...confirmNewEmail.fields.code.as('text')}
+					autocomplete="one-time-code"
+					inputmode="numeric"
+					maxlength={7}
+					required
+				/>
+			</label>
+			{#each confirmNewEmail.fields.allIssues() ?? [] as issue (issue.message)}
+				<p class="error">{issue.message}</p>
+			{/each}
+			<button type="submit" disabled={!!confirmNewEmail.pending}>Confirm new email</button>
+		</form>
+	{/if}
 {/if}

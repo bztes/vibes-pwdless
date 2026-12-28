@@ -13,6 +13,8 @@ export type Messages = {
 		minutes: number;
 	}) => Message;
 	confirmCodeMessage: (p: { appName: string; code: string; minutes: number }) => Message;
+	/** Goes to a new sign-in id, maybe someone else's, before the user can switch to it. */
+	signInIdCodeMessage: (p: { appName: string; code: string; minutes: number }) => Message;
 
 	tooManyLinks: (minutes: number) => string;
 	tooManyCodes: (minutes: number) => string;
@@ -34,6 +36,10 @@ export const defaultMessages: Messages = {
 	confirmCodeMessage: ({ appName, code, minutes }) => ({
 		subject: `Your confirmation code: ${code}`,
 		text: `Your code to confirm it's you in ${appName} is:\n\n${code}\n\nIt expires in ${minutes} minutes. If you did not ask for it, someone may be using your session: sign out on that device.`
+	}),
+	signInIdCodeMessage: ({ appName, code, minutes }) => ({
+		subject: `Your confirmation code: ${code}`,
+		text: `Your code to sign in to ${appName} with this address from now on is:\n\n${code}\n\nIt expires in ${minutes} minutes. If you did not ask for it, ignore this message and give the code to no one.`
 	}),
 
 	tooManyLinks: (m) => `Too many sign-in links. Try again in ${m} min.`,

@@ -1,3 +1,5 @@
+import { building } from '$app/env';
+import { routes } from '$app/manifest';
 import { redirect, type RequestEvent } from '@sveltejs/kit';
 import type { Handle } from '@sveltejs/kit/hooks';
 import { confirmCodes } from './core/confirm-codes.js';
@@ -50,7 +52,8 @@ export function createAuth<U extends AuthUser>(config: AuthConfig<U>) {
 	/**
 	 * The `handle` hook: puts the signed-in user into `locals.user` (and `locals.session`), and
 	 * by default sends signed-out visitors of other pages to the sign-in page (with `?to=`).
-	 * Remote functions and API routes check the login themselves.
+	 * Form actions are guarded like the page they belong to. Remote functions and API routes
+	 * (`+server` without a `+page` next to it) check the login themselves.
 	 */
 	function handle(options: GuardOptions = {}): Handle {
 		const publicPaths = options.public ?? [ctx.routes.link];
@@ -62,20 +65,21 @@ export function createAuth<U extends AuthUser>(config: AuthConfig<U>) {
 			if (options.guard === false || !isPageRequest(event)) return resolve(event);
 
 			const path = event.url.pathname;
+			const isPost = event.request.method === 'POST';
 			if (matches(publicPaths, path)) return resolve(event);
 			const isSetup = !!setup && matches([setup.path], path);
 
 			if (user) {
-				if (isSetup || matches(guestOnly, path)) redirect(303, ctx.routes.home);
+				if (!isPost && (isSetup || matches(guestOnly, path))) redirect(303, ctx.routes.home);
 			} else {
 				if (setup) {
 					const needed = await setup.needed();
 					if (needed && !isSetup) redirect(303, setup.path);
 					if (!needed && isSetup) redirect(303, ctx.routes.login);
 				}
-				// come back here after signing in
+				// come back here after signing in (to the page, not the form action in `?/…`)
 				if (!isSetup && !matches(guestOnly, path))
-					redirect(303, withNext(ctx.routes.login, path + event.url.search));
+					redirect(303, withNext(ctx.routes.login, path + (isPost ? '' : event.url.search)));
 			}
 			return resolve(event);
 		};
@@ -106,9 +110,23 @@ export function createAuth<U extends AuthUser>(config: AuthConfig<U>) {
 
 export type Auth<U extends AuthUser = AuthUser> = ReturnType<typeof createAuth<U>>;
 
-/** Page navigations only: not remote functions, assets or API calls. */
+/**
+ * Whether SvelteKit may answer with a page: its data, its html or its form actions. Goes by the
+ * route, never by the `Accept` header, which the client is free to leave out. A route with both
+ * `+page` and `+server` counts as a page, as either may answer.
+ */
 function isPageRequest(event: RequestEvent) {
-	if (event.request.method !== 'GET' || event.isRemoteRequest) return false;
-	if (event.url.pathname.startsWith('/_app/')) return false;
-	return event.isDataRequest || !!event.request.headers.get('accept')?.includes('text/html');
+	// prerendered pages are public files, no one is signed in while they are made
+	if (building || event.isRemoteRequest) return false;
+	const { method, headers } = event.request;
+	if (method !== 'GET' && method !== 'HEAD' && method !== 'POST') return false;
+	if (event.isDataRequest) return true;
+	const { id } = event.route;
+	if (id !== null) return !routes.some((route) => route.id === id && !route.page);
+	// no such page, nothing to protect: people get the sign-in page, missing files stay a 404
+	return (
+		method === 'GET' &&
+		!event.url.pathname.startsWith('/_app/') &&
+		!!headers.get('accept')?.includes('text/html')
+	);
 }

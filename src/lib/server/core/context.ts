@@ -70,8 +70,8 @@ export type AuthConfig<U extends AuthUser> = {
 		/**
 		 * Sends a secret (sign-in link, code) or a notice, by any channel, and returns the channel
 		 * used. Without a way to send, or when sending fails, print `log` and return `'log'`, so
-		 * an admin can always get in. `to` is the user, or for a sign-up link (`users.create`) the
-		 * sign-in id it was asked for.
+		 * an admin can always get in. `to` is the user, or a sign-in id: for a sign-up link
+		 * (`users.create`) and for the code to a new sign-in id (`sendSignInIdCode`).
 		 */
 		send(to: U | string, message: Message & { log: string }): Promise<Channel>;
 		/**

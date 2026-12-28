@@ -8,14 +8,19 @@ type Cookie = { value: string; options: Record<string, unknown> };
 /** A request event that keeps cookies like a browser would between requests. */
 export function createBrowser(origin = 'http://app.test') {
 	const jar = new Map<string, Cookie>();
-	function request(path = '/', init: Partial<RequestEvent> & { accept?: string } = {}) {
+	function request(
+		path = '/',
+		init: Partial<RequestEvent> & { accept?: string; method?: string } = {}
+	) {
 		const url = new URL(path, origin);
 		const event = {
 			url,
 			locals: {},
+			route: { id: url.pathname },
 			isRemoteRequest: false,
 			isDataRequest: false,
 			request: new Request(url, {
+				method: init.method ?? 'GET',
 				headers: { accept: init.accept ?? 'text/html' }
 			}),
 			cookies: {
