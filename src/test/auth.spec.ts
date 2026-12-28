@@ -97,6 +97,17 @@ describe('sessions', () => {
 		expect(await within(browser.request(), () => auth.isRecentlyVerified())).toBe(true);
 	});
 
+	it('requireUser redirects to the sign-in page inside a query, which has no url', async () => {
+		const { auth, within } = setup();
+		const event = createBrowser().request('/inbox');
+		Object.defineProperty(event, 'url', {
+			get() {
+				throw new Error('Cannot access `event.url` in a query');
+			}
+		});
+		expect(await redirectOf(() => within(event, () => auth.requireUser()))).toBe('/login');
+	});
+
 	it('requireUser redirects back here, requireUserOr401 answers 401', async () => {
 		const { auth, within } = setup();
 		const browser = createBrowser();

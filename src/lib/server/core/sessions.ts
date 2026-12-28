@@ -102,13 +102,23 @@ export function sessions<U extends AuthUser>(ctx: Context<U>) {
 		await store.sessions.update(current.id, { verifiedAt: current.verifiedAt });
 	}
 
+	/** The page to return to after signing in; the start page where SvelteKit doesn't tell. */
+	function currentPath(event: RequestEvent) {
+		if (event.isRemoteRequest) return '/';
+		try {
+			return event.url.pathname + event.url.search;
+		} catch {
+			// queries that run while a page renders can't read `event.url`
+			return '/';
+		}
+	}
+
 	/** For pages, queries and forms: redirects to the sign-in page when not signed in. */
 	function requireUser(): U {
 		const event = ctx.event();
 		const { user } = ctx.locals(event);
 		if (!user) {
-			const back = event.isRemoteRequest ? '/' : event.url.pathname + event.url.search;
-			redirect(303, withNext(ctx.routes.login, back));
+			redirect(303, withNext(ctx.routes.login, currentPath(event)));
 		}
 		return user;
 	}
