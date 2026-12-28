@@ -13,9 +13,13 @@ export function sameHash(a: string, b: string) {
 	return x.length === y.length && timingSafeEqual(x, y);
 }
 
-/** Only paths of this app, so `?to=` can't send anyone elsewhere. */
+/**
+ * Only paths of this app, so `?to=` can't send anyone elsewhere. Browsers drop tabs and newlines
+ * from URLs and read `\` as `/`, so `/<tab>/evil.example` would be another site too.
+ */
 export const safeNext = (to: string | null | undefined) =>
-	to && to.startsWith('/') && !to.startsWith('//') && !to.startsWith('/\\') ? to : '/';
+	// eslint-disable-next-line no-control-regex
+	to && /^\/(?!\/)[^\\\x00-\x1f\x7f]*$/.test(to) ? to : '/';
 
 /** `path`, carrying `next` along as `?to=` unless that is just the start page. */
 export const withNext = (path: string, next: string) =>

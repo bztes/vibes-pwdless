@@ -9,6 +9,16 @@ describe('safeNext', () => {
 		for (const bad of ['//evil.test', '/\\evil.test', 'https://evil.test', '', null, undefined])
 			expect(safeNext(bad)).toBe('/');
 	});
+	it('rejects control characters and backslashes, which browsers drop or read as a slash', () => {
+		for (const bad of [
+			'/\t/evil.test',
+			'/\n/evil.test',
+			'/\r/evil.test',
+			'/\t\\evil.test',
+			'/a\\b'
+		])
+			expect(safeNext(bad)).toBe('/');
+	});
 	it('withNext leaves out the start page', () => {
 		expect(withNext('/login', '/')).toBe('/login');
 		expect(withNext('/login', '/a?b=1')).toBe('/login?to=%2Fa%3Fb%3D1');
