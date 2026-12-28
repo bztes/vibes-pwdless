@@ -145,6 +145,8 @@ export function passkeys<U extends AuthUser>(ctx: Context<U>) {
 		if (!result?.verified) return false;
 
 		const { credential, credentialBackedUp } = result.registrationInfo;
+		// the browser picks the id: a copy of someone else's would break their sign-in
+		if (await store.passkeys.byCredentialId(credential.id)) return false;
 		await store.passkeys.create({
 			userId,
 			credentialId: credential.id,

@@ -1,3 +1,6 @@
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import { isoCBOR } from '@simplewebauthn/server/helpers';
+import type { RegistrationResponseJSON } from '@simplewebauthn/server';
 import type { RequestEvent } from '@sveltejs/kit';
 import { createAuth, memoryStore, type AuthStore, type Channel } from '../lib/server/index.js';
 
@@ -42,7 +45,9 @@ export function createBrowser(origin = 'http://app.test') {
 }
 
 /** createAuth with in-memory users and a mailbox, plus a way to run code "inside" a request. */
-export function setup(options: { store?: AuthStore; origin?: string; signup?: boolean } = {}) {
+export function setup(
+	options: { store?: AuthStore; origin?: string; signup?: boolean; penaltyMs?: number } = {}
+) {
 	const users = new Map<string, TestUser>();
 	const outbox: { to: string; subject: string; text: string; log: string }[] = [];
 	const sender = { channel: 'email' as Channel };
@@ -69,7 +74,7 @@ export function setup(options: { store?: AuthStore; origin?: string; signup?: bo
 				return sender.channel;
 			}
 		},
-		penaltyMs: 0
+		penaltyMs: options.penaltyMs ?? 0
 	});
 
 	function addUser(email: string, name = '') {
@@ -140,3 +145,45 @@ export const codeOf = (text: string) => text.match(/\b\d{6}\b/)![0];
 
 /** Any code but this one. */
 export const wrongCode = (code: string) => (code === '000000' ? '111111' : '000000');
+
+/** What a browser answers when it creates a passkey, with a credential id of our choice. */
+export function newPasskey(id: string, challenge: string): RegistrationResponseJSON {
+	const { x, y } = generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({
+		format: 'jwk'
+	});
+	const bytes = (s: string) => new Uint8Array(Buffer.from(s, 'base64url'));
+	const rawId = bytes(id);
+	const publicKey = isoCBOR.encode(
+		new Map<number, number | Uint8Array>([
+			[1, 2], // EC key
+			[3, -7], // ES256
+			[-1, 1], // P-256
+			[-2, bytes(x!)],
+			[-3, bytes(y!)]
+		])
+	);
+	const authData = Buffer.concat([
+		createHash('sha256').update('app.test').digest(),
+		Buffer.from([0x45, 0, 0, 0, 0]), // user present and verified, has a key; counter 0
+		Buffer.alloc(16), // no device model
+		Buffer.from([0, rawId.length]),
+		rawId,
+		publicKey
+	]);
+	const attestation = new Map<string, unknown>([
+		['fmt', 'none'],
+		['attStmt', new Map()],
+		['authData', new Uint8Array(authData)]
+	]);
+	const clientData = { type: 'webauthn.create', challenge, origin: 'http://app.test' };
+	return {
+		id,
+		rawId: id,
+		type: 'public-key',
+		clientExtensionResults: {},
+		response: {
+			clientDataJSON: Buffer.from(JSON.stringify(clientData)).toString('base64url'),
+			attestationObject: Buffer.from(isoCBOR.encode(attestation as never)).toString('base64url')
+		}
+	};
+}

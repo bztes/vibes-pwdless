@@ -10,9 +10,9 @@ import { sessions } from './core/sessions.js';
 import { currentPath, withNext } from './core/tokens.js';
 
 export type GuardOptions = {
-	/** Pages anyone may open (prefix match). Default: the sign-in link page. */
+	/** Pages anyone may open, with those below them (`/`: only the start page). Default: the sign-in link page. */
 	public?: string[];
-	/** Pages for signed-out visitors (prefix match); signed-in users are sent home. Default: the sign-in page. */
+	/** Pages for signed-out visitors, matched the same way; signed-in users are sent home. Default: the sign-in page. */
 	guestOnly?: string[];
 	/**
 	 * A first-run page (e.g. `/setup`): while `needed()` is true every signed-out visitor goes
@@ -23,8 +23,9 @@ export type GuardOptions = {
 	guard?: boolean;
 };
 
+/** A page and those below it; `/` is only the start page, or it would open the whole app. */
 const matches = (list: string[], path: string) =>
-	list.some((p) => path === p || path.startsWith(p.endsWith('/') ? p : `${p}/`));
+	list.some((p) => path === p || (p !== '/' && path.startsWith(p.endsWith('/') ? p : `${p}/`)));
 
 /**
  * Passwordless auth for a SvelteKit app: passkeys, sign-in links and "confirm it's you". Create

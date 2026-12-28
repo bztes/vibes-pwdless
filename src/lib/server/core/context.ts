@@ -1,3 +1,4 @@
+import { dev } from '$app/env';
 import type { RequestEvent } from '@sveltejs/kit';
 import type { AuthStore } from '../store.js';
 import type { Channel } from '../../types.js';
@@ -29,11 +30,12 @@ export type AuthConfig<U extends AuthUser> = {
 	getRequestEvent: () => RequestEvent;
 
 	/**
-	 * The app's URL, e.g. `() => ORIGIN ?? getRequestEvent().url.origin`. Sign-in links point
-	 * here and passkeys belong to its host name. Never take it from the Host header in production.
-	 * Default: the request's origin.
+	 * The app's URL, e.g. `() => ORIGIN`. Sign-in links point here and passkeys belong to its host
+	 * name. Needed in production: the request's origin may come from the Host header, which would
+	 * let anyone have sign-in links sent that point to their own site. In development it defaults
+	 * to the request's origin.
 	 */
-	origin?: () => string;
+	origin?: () => string | undefined;
 
 	store: AuthStore;
 
@@ -104,7 +106,7 @@ export type AuthConfig<U extends AuthUser> = {
 		home?: string;
 	};
 
-	/** Every failed guess waits this long. Default 500; tests set 0. */
+	/** Every failed guess and every request for a sign-in link takes this long. Default 500; tests set 0. */
 	penaltyMs?: number;
 };
 
@@ -135,8 +137,11 @@ export function createContext<U extends AuthUser>(config: AuthConfig<U>): Contex
 	const event = config.getRequestEvent;
 	const penaltyMs = config.penaltyMs ?? 500;
 	const locals = (e = event()) => e.locals as unknown as AuthLocals<U>;
-	const origin = (e?: RequestEvent) =>
-		new URL(config.origin?.() ?? (e ?? event()).url.origin).origin;
+	const origin = (e?: RequestEvent) => {
+		const configured = config.origin?.();
+		if (!configured && !dev) throw new Error('createAuth: `origin` is needed in production');
+		return new URL(configured || (e ?? event()).url.origin).origin;
+	};
 	const { users, sender } = config;
 	return {
 		config,

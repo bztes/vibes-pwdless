@@ -5,6 +5,7 @@ import {
 	codeOf,
 	createBrowser,
 	errorOf,
+	newPasskey,
 	redirectOf,
 	setup,
 	signedIn,
@@ -12,6 +13,8 @@ import {
 	wrongCode
 } from './helpers.js';
 
+const env = vi.hoisted(() => ({ dev: true, building: false }));
+vi.mock('$app/env', () => env);
 vi.mock('$app/manifest', () => ({
 	routes: [
 		...['/', '/x', '/inbox', '/login', '/login/link', '/setup'].map((id) => ({
@@ -184,6 +187,34 @@ describe('sign-in links', () => {
 		});
 		await new Promise((r) => setTimeout(r, 5));
 		expect(outbox).toEqual([]);
+	});
+
+	it('take as long for unknown addresses as for known ones', async () => {
+		const { auth, addUser, within } = setup({ penaltyMs: 50 });
+		addUser('ann@example.com');
+		for (const address of ['ann@example.com', 'nobody@example.com']) {
+			const start = performance.now();
+			await within(createBrowser().request(), () => auth.sendLoginLink(address));
+			// timers may fire a little early
+			expect(performance.now() - start).toBeGreaterThan(45);
+		}
+	});
+
+	it('never take the origin from the request in production', async () => {
+		const ask = async (origin?: string) => {
+			const t = setup({ origin });
+			t.addUser('ann@example.com');
+			const spoofed = createBrowser('http://evil.test').request();
+			await t.within(spoofed, () => t.auth.sendLoginLink('ann@example.com'));
+			return (await t.nextMail()).text;
+		};
+		env.dev = false;
+		try {
+			await expect(ask()).rejects.toThrow('`origin` is needed in production');
+			expect(await ask('https://app.test')).toContain('https://app.test/login/link?token=');
+		} finally {
+			env.dev = true;
+		}
 	});
 
 	it('with open sign-up, create the login when the link is used', async () => {
@@ -401,6 +432,23 @@ describe('passkey challenges', () => {
 		).toBeNull();
 	});
 
+	it('a passkey id can only be registered once', async () => {
+		const { auth, addUser, within } = setup();
+		const register = async (email: string, id: string) => {
+			const user = addUser(email);
+			const browser = createBrowser();
+			const options = await within(browser.request(), () =>
+				auth.passkeys.registrationOptions(user)
+			);
+			return within(browser.request(), () =>
+				auth.passkeys.finishRegistration(user.id, newPasskey(id, options.challenge), 'Key')
+			);
+		};
+		expect(await register('ann@example.com', 'YW5ucy1wYXNza2V5')).toBe(true);
+		expect(await register('eve@example.com', 'YW5ucy1wYXNza2V5')).toBe(false);
+		expect(await register('bob@example.com', 'Ym9icy1wYXNza2V5')).toBe(true);
+	});
+
 	it('registration options require a resident key and user verification', async () => {
 		const { auth, addUser, within } = setup();
 		const ann = addUser('ann@example.com', 'Ann');
@@ -458,6 +506,16 @@ describe('handle', () => {
 		expect(await run(t, request('/inbox', { isDataRequest: true, accept: '*/*' }))).toMatch(
 			'/login'
 		);
+	});
+
+	it('opens public pages with those below them, but `/` alone', async () => {
+		const t = setup();
+		const { request } = createBrowser();
+		const options = { public: ['/', '/blog'] };
+		expect(await run(t, request('/'), options)).toBe('resolved');
+		expect(await run(t, request('/blog/post'), options)).toBe('resolved');
+		expect(await run(t, request('/blogs'), options)).toMatch('/login');
+		expect(await run(t, request('/inbox'), options)).toMatch('/login');
 	});
 
 	it('guards pages whatever the method', async () => {

@@ -40,6 +40,8 @@ column names and types are yours, so existing tables work as they are.
 | `loginToken` | `id`, `userId`, `next`, `expiresAt`                                                |
 | `credential` | `id`, `userId`, `key`, `data` (json), `createdAt`, `lastUsedAt`, optionally `type` |
 
+Make `credential.key` unique, so no two logins can have the same passkey.
+
 Timestamps must map to `Date` (sqlite `timestamp` or `timestamp_ms`, pg `timestamp`), `data` to
 an object (sqlite `text({ mode: 'json' })`, pg `jsonb()`). With a `type` column only rows with
 `type = 'passkey'` are used. A user column named differently (e.g. `account_id`) only needs the
@@ -59,8 +61,9 @@ import { credential, loginToken, session, user } from './db/schema';
 export const auth = createAuth({
 	appName: 'Postis',
 	getRequestEvent,
-	// never trust the Host header in production
-	origin: () => ORIGIN ?? getRequestEvent().url.origin,
+	// the app's URL, needed in production. Never fall back to the request's origin there: it may
+	// come from the Host header, and sign-in links would point wherever a stranger wants
+	origin: () => ORIGIN,
 	store: drizzleStore(db, { session, loginToken, credential }),
 	users: {
 		byId: (id) => db.query.user.findFirst({ where: eq(user.id, id) }),
@@ -97,6 +100,7 @@ import { auth } from '#lib/server/auth.js';
 
 export const handle = auth.handle();
 // first-run page: auth.handle({ setup: { path: '/setup', needed: async () => (await userCount()) === 0 } })
+// pages for everyone, with those below them ('/' is only the start page): auth.handle({ public: ['/login/link', '/', '/blog'] })
 // only fill locals, no redirects: auth.handle({ guard: false })
 ```
 
@@ -253,8 +257,8 @@ createAuth({
 - Session cookies, link tokens and codes are random. Only their SHA-256 is stored.
 - A sign-in link works once and expires after 15 minutes. A code expires after 10 minutes and
   allows 5 tries.
-- Asking for a link answers the same whether the sign-in id has a login or not, so nobody can
-  probe for accounts.
+- Asking for a link answers the same, and after the same half second, whether the sign-in id has a
+  login or not, so nobody can probe for accounts.
 - With open sign-up, nothing is created for a sign-in id until its link is used, so a typed-in
   sign-in id never becomes a login by itself.
 - 5 links or codes in a row block that sign-in id or user for 15 minutes. Every wrong guess waits

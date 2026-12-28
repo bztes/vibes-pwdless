@@ -23,14 +23,21 @@ export function loginLinks<U extends AuthUser>(ctx: Context<U>) {
 	/**
 	 * Sends a sign-in link to the user with this sign-in id (as `users.normalize` returns it).
 	 * Answers the same whether there is such a user or not, so nobody can probe for logins:
-	 * `channel` is always `sender.channel`. Without `users.create`, unknown sign-in ids get nothing. Returns where the link went, or
-	 * minutes to wait.
+	 * `channel` is always `sender.channel`, and the penalty hides how long the work took. Without
+	 * `users.create`, unknown sign-in ids get nothing. Returns where the link went, or minutes to
+	 * wait.
 	 */
 	async function sendLoginLink(signInId: string, next = '/'): Promise<SendResult> {
 		const wait = throttle.attempt(signInId);
 		if (wait > 0) return { wait, channel: null };
-		const [channel, found] = await Promise.all([ctx.channel(), users.find(signInId)]);
-		if (!found && !users.create) return { wait: 0, channel };
+		const [channel] = await Promise.all([ctx.channel(), send(signInId, next), ctx.penalty()]);
+		return { wait: 0, channel };
+	}
+
+	async function send(signInId: string, next: string) {
+		const origin = ctx.origin();
+		const found = await users.find(signInId);
+		if (!found && !users.create) return;
 
 		const token = newToken();
 		const id = hashToken(token);
@@ -38,7 +45,6 @@ export function loginLinks<U extends AuthUser>(ctx: Context<U>) {
 		if (found) await store.loginTokens.create({ id, userId: found.id, next, expiresAt });
 		else signups.set(id, { signInId, next });
 
-		const origin = ctx.origin();
 		const link = `${origin}${ctx.routes.link}?token=${token}`;
 		const message = ctx.messages.loginLinkMessage({
 			appName: ctx.config.appName,
@@ -52,7 +58,6 @@ export function loginLinks<U extends AuthUser>(ctx: Context<U>) {
 			...message,
 			log: `[${ctx.config.appName}] Sign-in link for ${signInId} (valid ${TTL_MINUTES} min): ${link}`
 		});
-		return { wait: 0, channel };
 	}
 
 	const allow = (user: U | null | undefined, next: string) => (user ? { user, next } : null);
