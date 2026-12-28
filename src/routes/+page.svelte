@@ -136,7 +136,7 @@
 {/if}
 
 {#if me}
-	{@const f = changeEmail.fields}
+	{const f = $derived(changeEmail.fields)}
 	<form
 		{...changeEmail.enhance(async (form) => {
 			await form.submit();
