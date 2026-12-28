@@ -1,7 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hashToken, normalizeEmail, safeNext, withNext } from '../lib/server/index.js';
 import { Throttle } from '../lib/server/core/throttle.js';
-import { createBrowser, errorOf, redirectOf, setup, signedIn, tokenOf } from './helpers.js';
+import {
+	codeOf,
+	createBrowser,
+	errorOf,
+	redirectOf,
+	setup,
+	signedIn,
+	tokenOf,
+	wrongCode
+} from './helpers.js';
 
 vi.mock('$app/manifest', () => ({
 	routes: [
@@ -266,7 +275,7 @@ describe('confirm codes', () => {
 		const send = () => t.within(browser.request(), () => t.auth.sendConfirmCode(ann));
 		const check = (code: string) =>
 			t.within(browser.request(), () => t.auth.checkConfirmCode(code));
-		const code = async () => (await t.nextMail()).text.match(/\b\d{6}\b/)![0];
+		const code = async () => codeOf((await t.nextMail()).text);
 		return { ...t, send, check, code };
 	}
 
@@ -283,7 +292,7 @@ describe('confirm codes', () => {
 		const { send, check, code } = await codes();
 		await send();
 		const c = await code();
-		const wrong = c === '000000' ? '111111' : '000000';
+		const wrong = wrongCode(c);
 		for (let i = 0; i < 5; i++) expect(await check(wrong)).toBe(false);
 		expect(await check(c)).toBe(false);
 	});
@@ -292,7 +301,7 @@ describe('confirm codes', () => {
 		const { auth, browser, within, send, code } = await codes();
 		await send();
 		const c = await code();
-		const wrong = c === '000000' ? '111111' : '000000';
+		const wrong = wrongCode(c);
 		const results = await within(browser.request(), () =>
 			Promise.all([...Array<string>(5).fill(wrong), c].map((x) => auth.checkConfirmCode(x)))
 		);
@@ -308,7 +317,7 @@ describe('confirm codes', () => {
 		expect(await sendTo('new@example.com')).toEqual({ wait: 0, channel: 'email' });
 		const mail = await nextMail();
 		expect(mail.to).toBe('new@example.com');
-		const c = mail.text.match(/\b\d{6}\b/)![0];
+		const c = codeOf(mail.text);
 		// it doesn't confirm it's you
 		expect(await check(c)).toBe(false);
 		// only in the session that asked
@@ -319,7 +328,7 @@ describe('confirm codes', () => {
 		// 5 wrong tries, all at once
 		await sendTo('new@example.com');
 		const c2 = await code();
-		const wrong = c2 === '000000' ? '111111' : '000000';
+		const wrong = wrongCode(c2);
 		await inSession(() =>
 			Promise.all(Array.from({ length: 5 }, () => auth.checkSignInIdCode(wrong)))
 		);
@@ -451,6 +460,17 @@ describe('handle', () => {
 		);
 	});
 
+	it('guards pages whatever the method', async () => {
+		const t = setup();
+		const { request } = createBrowser();
+		for (const method of ['HEAD', 'OPTIONS', 'PUT', 'PATCH', 'DELETE']) {
+			// SvelteKit answers these with the page's data
+			expect(await run(t, request('/inbox', { method, isDataRequest: true }))).toMatch('/login');
+			// a `+server` next to the page
+			expect(await run(t, request('/both', { method }))).toMatch('/login');
+		}
+	});
+
 	it('guards form actions like their page', async () => {
 		const t = setup();
 		const { request } = createBrowser();
@@ -477,6 +497,9 @@ describe('handle', () => {
 		const { browser } = t;
 		expect(await run(t, browser.request('/login'))).toBe('/');
 		expect(await run(t, browser.request('/inbox'))).toBe('resolved');
+		expect(await run(t, browser.request('/login', { method: 'POST' }))).toBe('resolved');
+		const options = { setup: { path: '/setup', needed: () => false } };
+		expect(await run(t, browser.request('/setup', { method: 'POST' }), options)).toBe('/');
 	});
 
 	it('goes to the setup page while it is needed', async () => {

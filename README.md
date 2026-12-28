@@ -113,9 +113,10 @@ declare global {
 ```
 
 The hook sends signed-out visitors to the sign-in page (and back afterwards, with `?to=`), and
-signed-in ones away from it. It guards pages and their form actions. Remote functions and API
-routes (a `+server` without a `+page` next to it) check the login themselves with
-`auth.requireUser()` or `auth.requireUserOr401()`.
+signed-in ones away from it. It guards everything on a page's route: its data, form actions
+and a `+server` next to it. Remote functions and other API routes check the login themselves with
+`auth.requireUser()` or `auth.requireUserOr401()`. A remote function that creates the first user has
+to check that setup is still needed, too.
 
 ### 4. Remote functions
 
@@ -208,7 +209,8 @@ stolen session can't redirect the sign-in links, then signs out everywhere else 
 address.
 
 **Always prove the new address first**, with a code sent there. Otherwise someone could put another
-person's address on their own login, and that person would later sign in to it. The demo's
+person's address on their own login, and that person would later sign in to it. Make the column
+unique as well. The demo's
 [`changeEmail` and `confirmNewEmail`](src/demo/auth.remote.ts) do it like this:
 
 ```ts

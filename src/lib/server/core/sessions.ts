@@ -5,7 +5,7 @@
 import { error, redirect, type RequestEvent } from '@sveltejs/kit';
 import type { AuthErrorCode } from '../../types.js';
 import type { AuthUser, Context } from './context.js';
-import { hashToken, newToken, withNext } from './tokens.js';
+import { currentPath, hashToken, newToken, withNext } from './tokens.js';
 
 export function sessions<U extends AuthUser>(ctx: Context<U>) {
 	const { store } = ctx.config;
@@ -100,17 +100,6 @@ export function sessions<U extends AuthUser>(ctx: Context<U>) {
 		if (!current) return;
 		current.verifiedAt = new Date();
 		await store.sessions.update(current.id, { verifiedAt: current.verifiedAt });
-	}
-
-	/** The page to return to after signing in; the start page where SvelteKit doesn't tell. */
-	function currentPath(event: RequestEvent) {
-		if (event.isRemoteRequest) return '/';
-		try {
-			return event.url.pathname + event.url.search;
-		} catch {
-			// queries that run while a page renders can't read `event.url`
-			return '/';
-		}
 	}
 
 	/** For pages, queries and forms: redirects to the sign-in page when not signed in. */

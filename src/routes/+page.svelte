@@ -155,9 +155,7 @@
 		{#if emailConfirm}<p>Confirm it's you above, then save again.</p>{/if}
 		<button type="submit" disabled={!!changeEmail.pending}>Save</button>
 	</form>
-	{#if confirmNewEmail.result?.changed}
-		<p>Saved. You were signed out everywhere else.</p>
-	{:else if changeEmail.result?.sent}
+	{#if changeEmail.result?.sentTo && changeEmail.result.sentTo !== me.email}
 		<form {...confirmNewEmail}>
 			<label>
 				Code sent to the new address
@@ -174,5 +172,7 @@
 			{/each}
 			<button type="submit" disabled={!!confirmNewEmail.pending}>Confirm new email</button>
 		</form>
+	{:else if confirmNewEmail.result?.changed}
+		<p>Saved. You were signed out everywhere else.</p>
 	{/if}
 {/if}

@@ -127,6 +127,8 @@ async function lastMail() {
 	return text;
 }
 
+const lastCode = async () => (await lastMail()).match(/\b\d{6}\b/)![0];
+
 /** Waits until the page is interactive: these buttons only appear once it has hydrated. */
 const hydrated = () =>
 	page
@@ -248,8 +250,7 @@ describe('sign-in flow', () => {
 		await page.getByRole('button', { name: 'Save' }).click();
 		await page.getByText("Confirm it's you above").waitFor();
 		await page.getByRole('button', { name: 'Email me a code' }).click();
-		const code = (await lastMail()).match(/\b\d{6}\b/)![0];
-		await page.getByLabel(/Code/).fill(code);
+		await page.getByLabel(/Code/).fill(await lastCode());
 		await page.getByRole('button', { name: 'Confirm', exact: true }).click();
 		await expect.poll(() => page.getByText("Confirm it's you above").count()).toBe(0);
 
@@ -258,8 +259,7 @@ describe('sign-in flow', () => {
 		const newEmailCode = page.getByLabel('Code sent to the new address');
 		await newEmailCode.waitFor();
 		await page.getByText('Hello ann@example.com').waitFor();
-		const newCode = (await lastMail()).match(/\b\d{6}\b/)![0];
-		await newEmailCode.fill(newCode);
+		await newEmailCode.fill(await lastCode());
 		await page.getByRole('button', { name: 'Confirm new email' }).click();
 		await page.getByText('Saved. You were signed out everywhere else.').waitFor();
 		expect(await lastMail()).toContain('changed to ann@new.example');

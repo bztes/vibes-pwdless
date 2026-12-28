@@ -135,3 +135,8 @@ export async function errorOf(fn: () => unknown) {
 	}
 	throw new Error('expected an error');
 }
+
+export const codeOf = (text: string) => text.match(/\b\d{6}\b/)![0];
+
+/** Any code but this one. */
+export const wrongCode = (code: string) => (code === '000000' ? '111111' : '000000');

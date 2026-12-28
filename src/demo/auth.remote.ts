@@ -36,11 +36,11 @@ export const changeEmail = form(
 	}),
 	async ({ email }, issue) => {
 		const me = auth.requireUser();
-		if (email === me.email) return { confirm: false, sent: false };
-		if (!auth.isRecentlyVerified()) return { confirm: true, sent: false };
+		if (email === me.email) return { confirm: false, sentTo: null };
+		if (!auth.isRecentlyVerified()) return { confirm: true, sentTo: null };
 		const { wait, channel } = await auth.sendSignInIdCode(email);
 		if (!channel) invalid(issue.email(auth.messages.tooManyCodes(wait)));
-		return { confirm: false, sent: true };
+		return { confirm: false, sentTo: email };
 	}
 );
 
